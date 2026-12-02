@@ -180,7 +180,7 @@ function drawableLabelForColor(nv, hex) {
 }
 
 function replaceLabelValue(arr, from, to) {
-    if (!arr) {
+    if (!arr || from === to) {
         return;
     }
     for (let i = 0; i < arr.length; i++) {
@@ -190,13 +190,69 @@ function replaceLabelValue(arr, from, to) {
     }
 }
 
+/** Internal stand-ins for a grouped colour. 7 stands in for red (1); it is not a user label. */
+const parkedCarriers = new Set();
+/** carrier label -> the public label it is standing in for (7 -> 1). */
+const carrierPublic = new Map();
+
+function rewriteUndoLabel(nv, from, to) {
+    if (!Array.isArray(nv.drawUndoBitmaps) || !nv.drawBitmap || from === to) {
+        return;
+    }
+    const len = nv.drawBitmap.length;
+    for (let s = 0; s < nv.drawUndoBitmaps.length; s++) {
+        const slot = nv.drawUndoBitmaps[s];
+        if (!slot) {
+            continue;
+        }
+        try {
+            const bmp = decodeRLE(slot, len);
+            let changed = false;
+            for (let i = 0; i < bmp.length; i++) {
+                if (bmp[i] === from) {
+                    bmp[i] = to;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                nv.drawUndoBitmaps[s] = encodeRLE(bmp);
+            }
+        } catch (err) {
+            console.warn("rewriteUndoLabel: skipped an undo slot", err);
+        }
+    }
+}
+
+function moveLabelVoxels(nv, from, to) {
+    replaceLabelValue(nv.drawBitmap, from, to);
+    replaceLabelValue(nv.hiddenBitmap, from, to);
+    rewriteUndoLabel(nv, from, to);
+    if (labelVisibility[from] !== undefined && labelVisibility[to] === undefined) {
+        labelVisibility[to] = labelVisibility[from];
+    }
+}
+
+/** Lowest palette label of this colour that is not an internal carrier. Red stays 1. */
+function canonicalLabelForColor(color) {
+    const n = normalizeHex(color);
+    if (!n) {
+        return null;
+    }
+    const entries = getPalette(roiState);
+    for (let i = 0; i < entries.length; i++) {
+        if (entries[i].color === n && !parkedCarriers.has(entries[i].label)) {
+            return entries[i].label;
+        }
+    }
+    return null;
+}
+
 /**
- * Move voxels of a grouped label onto a hidden label and point the group at that label.
- * The original label (red = 1) is then free: the next stroke stays that label and is not
- * in the group. The palette swatch does not change.
+ * Move voxels of a grouped label onto a hidden carrier and point the group at that carrier.
+ * The public label (red = 1) is then free, so the next stroke keeps that number.
  */
 function parkGroupedLabel(nv, label) {
-    if (!groupOfLabel(roiState, label) || !nv.drawBitmap) {
+    if (!groupOfLabel(roiState, label) || !nv.drawBitmap || parkedCarriers.has(label)) {
         return;
     }
     const hidden = nextFreeLabel(roiState, collectDrawnLabels(nv));
@@ -205,40 +261,92 @@ function parkGroupedLabel(nv, label) {
     }
     const color = getBaseColor(roiState, label, getBaseDrawLut(nv));
     registerLabel(roiState, hidden, color);
-    replaceLabelValue(nv.drawBitmap, label, hidden);
-    replaceLabelValue(nv.hiddenBitmap, label, hidden);
-    if (Array.isArray(nv.drawUndoBitmaps)) {
-        const len = nv.drawBitmap.length;
-        for (let s = 0; s < nv.drawUndoBitmaps.length; s++) {
-            const slot = nv.drawUndoBitmaps[s];
-            if (!slot) {
-                continue;
-            }
-            const bmp = decodeRLE(slot, len);
-            let changed = false;
-            for (let i = 0; i < bmp.length; i++) {
-                if (bmp[i] === label) {
-                    bmp[i] = hidden;
-                    changed = true;
-                }
-            }
-            if (changed) {
-                nv.drawUndoBitmaps[s] = encodeRLE(bmp);
-            }
-        }
-    }
-    if (labelVisibility[label] !== undefined) {
-        labelVisibility[hidden] = labelVisibility[label];
-    }
+    parkedCarriers.add(hidden);
+    carrierPublic.set(hidden, label);
+    // Point the group at the carrier before rewriting voxels, so a later failure
+    // cannot leave the public label both grouped and emptied.
     relabelInGroups(roiState, label, hidden);
+    moveLabelVoxels(nv, label, hidden);
     applyRoiDrawLut(nv);
     if (typeof nv.refreshDrawing === "function") {
         nv.refreshDrawing(false);
     }
 }
 
+function forgetCarrier(carrier) {
+    parkedCarriers.delete(carrier);
+    carrierPublic.delete(carrier);
+    delete labelVisibility[carrier];
+}
+
 /**
- * Pen to write. A grouped colour stays on its existing label (red stays 1) and the new
+ * A grouped colour keeps its original number. Voxels already in the group sit on a
+ * hidden carrier; any visible duplicate (the "label 7" red) is moved back onto the
+ * public label.
+ */
+let reclaimingRoiLabels = false;
+function reclaimPublicRoiLabels(nv) {
+    if (reclaimingRoiLabels || !nv || !nv.drawBitmap) {
+        return;
+    }
+    reclaimingRoiLabels = true;
+    try {
+        const entries = getPalette(roiState);
+        const canonicalByColor = new Map();
+        entries.forEach((entry) => {
+            if (parkedCarriers.has(entry.label) || canonicalByColor.has(entry.color)) {
+                return;
+            }
+            canonicalByColor.set(entry.color, entry.label);
+        });
+        const folds = [];
+        let changed = false;
+        entries.forEach((entry) => {
+            const canonical = canonicalByColor.get(entry.color);
+            if (!canonical || entry.label === canonical) {
+                return;
+            }
+            if (parkedCarriers.has(entry.label)) {
+                if (!groupOfLabel(roiState, entry.label)) {
+                    folds.push(entry.label);
+                }
+                return;
+            }
+            if (!groupOfLabel(roiState, entry.label)) {
+                folds.push(entry.label);
+            }
+        });
+        folds.forEach((dup) => {
+            const color = getBaseColor(roiState, dup, getBaseDrawLut(nv));
+            const canonical = canonicalLabelForColor(color);
+            if (!canonical || canonical === dup) {
+                return;
+            }
+            if (groupOfLabel(roiState, canonical)) {
+                if (collectDrawnLabels(nv).has(canonical)) {
+                    parkGroupedLabel(nv, canonical);
+                } else {
+                    relabelInGroups(roiState, canonical, 0);
+                }
+            }
+            moveLabelVoxels(nv, dup, canonical);
+            forgetCarrier(dup);
+            if (!collectDrawnLabels(nv).has(dup)) {
+                removeLabelColor(roiState, dup);
+                pruneLabelsFromGroups(roiState, new Set([dup]));
+            }
+            changed = true;
+        });
+        if (changed) {
+            applyRoiDrawLut(nv);
+        }
+    } finally {
+        reclaimingRoiLabels = false;
+    }
+}
+
+/**
+ * Pen to write. A grouped colour stays on its public label (red stays 1) and the new
  * stroke is not part of the group. Group ids stay negative.
  */
 function adoptDrawablePen(nv, pen) {
@@ -246,10 +354,13 @@ function adoptDrawablePen(nv, pen) {
     if (!isRoiLabel(label)) {
         return pen;
     }
-    if (groupOfLabel(roiState, label)) {
-        parkGroupedLabel(nv, label);
+    const color = getBaseColor(roiState, label, getBaseDrawLut(nv));
+    reclaimPublicRoiLabels(nv);
+    const canonical = canonicalLabelForColor(color) || label;
+    if (groupOfLabel(roiState, canonical)) {
+        parkGroupedLabel(nv, canonical);
     }
-    return label;
+    return canonical;
 }
 
 Niivue.prototype.adoptDrawablePen = function (pen) {
@@ -258,6 +369,8 @@ Niivue.prototype.adoptDrawablePen = function (pen) {
 
 /** Drop group metadata (e.g. new/cleared drawing) and restore plain label colours. */
 function resetRoiGroups(nv) {
+    parkedCarriers.clear();
+    carrierPublic.clear();
     if (roiState.groups.length === 0) {
         return;
     }
@@ -1112,6 +1225,25 @@ Niivue.prototype.groupLabelsInto = function (sourceLabels = [0], targetLabel = 7
  */
 Niivue.prototype.ungroup = function (groupIds) {
     const ids = Array.isArray(groupIds) ? groupIds : null;
+    // Carriers exist only to keep a grouped colour's old voxels out of the public label.
+    // Once the group is gone, those voxels go back to the public label (red = 1).
+    const carrierPairs = [];
+    carrierPublic.forEach((pub, carrier) => {
+        carrierPairs.push([carrier, pub]);
+    });
+    carrierPairs.forEach(([carrier, pub]) => {
+        const group = groupOfLabel(roiState, carrier);
+        const dissolving = !ids || (group && ids.indexOf(group.id) >= 0);
+        if (!dissolving) {
+            return;
+        }
+        moveLabelVoxels(this, carrier, pub);
+        forgetCarrier(carrier);
+        relabelInGroups(roiState, carrier, 0);
+        if (!collectDrawnLabels(this).has(carrier)) {
+            removeLabelColor(roiState, carrier);
+        }
+    });
     const removed = ungroupItems(roiState, ids);
     if (removed.length === 0) {
         return [];
@@ -1153,7 +1285,16 @@ Niivue.prototype.getRoiGroups = function () {
 
 /** Palette: [{ label (1..255), color: "#rrggbb" }] sorted by label. */
 Niivue.prototype.getRoiPalette = function () {
-    return getPalette(roiState);
+    return getPalette(roiState).filter((entry) => !parkedCarriers.has(entry.label));
+};
+
+/** Labels created only to hold voxels that were already in a group. Not shown as ROI rows. */
+Niivue.prototype.getRoiCarrierLabels = function () {
+    return Array.from(parkedCarriers);
+};
+
+Niivue.prototype.reclaimPublicRoiLabels = function () {
+    reclaimPublicRoiLabels(this);
 };
 
 /** { label: "#rrggbb" } (for saving alongside a drawing). */

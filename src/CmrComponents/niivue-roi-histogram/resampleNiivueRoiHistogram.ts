@@ -101,6 +101,12 @@ export function resampleNiivueRoiHistogram(options: {
     return [];
   }
 
+  // Fold a visible duplicate (label 7 standing in for red) back onto its public label
+  // before the rows are built, so the table keeps saying 1.
+  if (typeof nv.reclaimPublicRoiLabels === "function") {
+    nv.reclaimPublicRoiLabels();
+  }
+
   if (!image) {
     return null;
   }
@@ -152,13 +158,16 @@ export function resampleNiivueRoiHistogram(options: {
       groupedLabels.add(m);
     }
   }
+  const carrierLabels = new Set<number>(
+    typeof nv.getRoiCarrierLabels === "function" ? nv.getRoiCarrierLabels() : []
+  );
 
   const rois: NiivueRoiHistogramRow[] = [];
 
   // Individual (ungrouped) labels, ascending
   const labelKeys = Object.keys(samples)
     .map(Number)
-    .filter((k) => k > 0 && !groupedLabels.has(k))
+    .filter((k) => k > 0 && !groupedLabels.has(k) && !carrierLabels.has(k))
     .sort((a, b) => a - b);
   for (const key of labelKeys) {
     const sample = samples[key];

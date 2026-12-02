@@ -146,7 +146,7 @@ export default function CloudMrNiivueViewer(props) {
     typeof nv.getRoiPalette === "function" ? nv.getRoiPalette() : []
   )
   nv.onRoiPaletteChange = () => setRoiPalette(nv.getRoiPalette())
-  // Grouped labels stay in the group (negative id). Drawing their colour forks a new label.
+  // Drawing a grouped colour keeps its public label (red stays 1) and stays out of the group.
   nv.onDrawablePenForked = (label) => setDrawPen(label)
   // Optional `userKey` prop (e.g. the logged-in user's email): custom colours added with "+" are
   // remembered in this browser's localStorage under that key and restored on the next visit.
