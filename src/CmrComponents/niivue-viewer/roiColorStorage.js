@@ -6,11 +6,11 @@
  * Only colours the user added themselves are stored (a plain list of "#rrggbb"). Colours that
  * arrive with a loaded ROI are NOT stored here: they belong to that ROI (saved in its zip).
  */
-import { MAX_ROI_LABEL, normalizeHex } from "./roiLabelModel";
+import { DEFAULT_ROI_COLORS, MAX_ROI_LABEL, normalizeHex } from "./roiLabelModel";
 
 const STORAGE_PREFIX = "cloudmr:roiCustomColors:";
-/** Label 1 is the default colour, so at most 254 custom colours fit. */
-const MAX_CUSTOM_COLORS = MAX_ROI_LABEL - 1;
+/** Built-in colours take the first labels, so the rest of the palette is custom. */
+const MAX_CUSTOM_COLORS = MAX_ROI_LABEL - DEFAULT_ROI_COLORS.length;
 
 function storageKey(userKey) {
   return STORAGE_PREFIX + String(userKey).trim().toLowerCase();

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Box, Button } from '@mui/material';
 import { NVImage, DRAG_MODE } from '@niivue/niivue';
 import { NI_PEN_TYPE } from './niivuePenType';
-import { MAX_ROI_LABEL } from './roiLabelModel';
+import { MAX_ROI_LABEL, isDefaultRoiLabel } from './roiLabelModel';
 import { forgetCustomRoiColor, loadCustomRoiColors, rememberCustomRoiColor } from './roiColorStorage';
 import { SettingsPanel } from './SettingsPanel';
 import { NumberPicker } from './NumberPicker';
@@ -146,6 +146,8 @@ export default function CloudMrNiivueViewer(props) {
     typeof nv.getRoiPalette === "function" ? nv.getRoiPalette() : []
   )
   nv.onRoiPaletteChange = () => setRoiPalette(nv.getRoiPalette())
+  // Grouped labels stay in the group (negative id). Drawing their colour forks a new label.
+  nv.onDrawablePenForked = (label) => setDrawPen(label)
   // Optional `userKey` prop (e.g. the logged-in user's email): custom colours added with "+" are
   // remembered in this browser's localStorage under that key and restored on the next visit.
   // `nv` lives for the whole page, so when a different user shows up the previous user's
@@ -688,7 +690,10 @@ export default function CloudMrNiivueViewer(props) {
   function nvUpdateDrawPen(a) {
     // 0 = erase, 1..255 = ROI label (palette colour). Labels are a plain byte, no bit masking.
     const parsed = Math.round(Number(a.target.value));
-    const raw = Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_ROI_LABEL, parsed)) : 0;
+    let raw = Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_ROI_LABEL, parsed)) : 0;
+    if (raw > 0 && typeof nv.adoptDrawablePen === "function") {
+      raw = nv.adoptDrawablePen(raw);
+    }
     setDrawPen(raw);
     const isEraser = raw === 0;
 
@@ -2169,9 +2174,9 @@ export default function CloudMrNiivueViewer(props) {
         <label htmlFor="drawPen">Draw color:</label>
         <select name="drawPen" id="drawPen" onChange={nvUpdateDrawPen} value={drawPen}>
           <option value="0">Erase</option>
-          {roiPalette.map((entry) => (
+          {roiPalette.filter((entry, _i, list) => list.findIndex((e) => String(e.color).toLowerCase() === String(entry.color).toLowerCase()) === list.indexOf(entry)).map((entry) => (
             <option key={entry.label} value={entry.label}>
-              {entry.label === 1 ? `Label 1 (default)` : `Label ${entry.label} ${entry.color}`}
+              {isDefaultRoiLabel(entry.label) ? `Label ${entry.label} (default)` : `Label ${entry.label} ${entry.color}`}
             </option>
           ))}
         </select>

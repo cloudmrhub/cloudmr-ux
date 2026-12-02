@@ -12,14 +12,29 @@
  *
  * Palette
  * -------
- *  `colors` maps label -> "#rrggbb". Label 1 always exists and is the default colour. Every other
- *  label is added by the user (custom colour picker) or discovered in a loaded drawing.
+ *  `colors` maps label -> "#rrggbb". The first labels are the built-in colours. Every other label is
+ *  added by the user (custom colour picker) or discovered in a loaded drawing.
  *  Labels with no explicit palette colour fall back to the base (ITK-SNAP) draw LUT.
  */
 
 export const MAX_ROI_LABEL = 255;
 export const DEFAULT_ROI_LABEL = 1;
 export const DEFAULT_ROI_COLOR = "#ff0000";
+
+/** Built-in drawing colours. Anything past these is a custom colour. */
+export const DEFAULT_ROI_COLORS = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff", "#e81ce8"];
+
+export function isDefaultRoiLabel(label) {
+  return Number.isInteger(label) && label >= 1 && label <= DEFAULT_ROI_COLORS.length;
+}
+
+function defaultColorMap() {
+  const colors = new Map();
+  for (let i = 0; i < DEFAULT_ROI_COLORS.length; i++) {
+    colors.set(i + 1, DEFAULT_ROI_COLORS[i]);
+  }
+  return colors;
+}
 
 /** Colours handed out to new groups (first unused one wins, then cycles). */
 export const ROI_GROUP_COLORS = [
@@ -74,7 +89,7 @@ export function rgbToHex(r, g, b) {
 
 export function createRoiLabelState() {
   return {
-    colors: new Map([[DEFAULT_ROI_LABEL, DEFAULT_ROI_COLOR]]),
+    colors: defaultColorMap(),
     /** @type {{ id: number, members: number[], color: string }[]} */
     groups: [],
   };
@@ -99,11 +114,11 @@ export function getColorMap(state) {
 }
 
 /**
- * Remove a label's palette entry. The default colour (label 1) cannot be removed. Callers must
+ * Remove a label's palette entry. Built-in colours cannot be removed. Callers must
  * make sure no voxel still uses the label. Returns the removed colour, or null.
  */
 export function removeLabelColor(state, label) {
-  if (!isRoiLabel(label) || label === DEFAULT_ROI_LABEL || !state.colors.has(label)) {
+  if (!isRoiLabel(label) || isDefaultRoiLabel(label) || !state.colors.has(label)) {
     return null;
   }
   const color = state.colors.get(label);
@@ -111,9 +126,9 @@ export function removeLabelColor(state, label) {
   return color;
 }
 
-/** Back to just the default colour (label 1). Groups are left alone. */
+/** Back to the built-in colours. Groups are left alone. */
 export function resetPalette(state) {
-  state.colors = new Map([[DEFAULT_ROI_LABEL, DEFAULT_ROI_COLOR]]);
+  state.colors = defaultColorMap();
 }
 
 /** Set (or overwrite) the colour for a label. Returns true if the state changed. */
@@ -161,6 +176,26 @@ export function findLabelByColor(state, hex) {
   for (let i = 0; i < entries.length; i++) {
     if (entries[i][1] === n) {
       return entries[i][0];
+    }
+  }
+  return null;
+}
+
+/**
+ * First palette label with this colour that is not a member of a group.
+ * A grouped label keeps its colour for ungroup, but drawing that colour must not reuse it.
+ */
+export function findUngroupedLabelByColor(state, hex) {
+  const n = normalizeHex(hex);
+  if (!n) {
+    return null;
+  }
+  const grouped = groupedLabelSet(state);
+  const entries = Array.from(state.colors.entries());
+  for (let i = 0; i < entries.length; i++) {
+    const label = entries[i][0];
+    if (entries[i][1] === n && !grouped.has(label)) {
+      return label;
     }
   }
   return null;

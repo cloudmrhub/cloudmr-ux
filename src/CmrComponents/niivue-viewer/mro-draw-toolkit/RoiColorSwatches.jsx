@@ -11,9 +11,12 @@ import { Stack, IconButton, Tooltip, Typography, Box, Button } from "@mui/materi
 import FiberManualRecordIcon from "@mui/icons-material/FiberManualRecord";
 import AddIcon from "@mui/icons-material/Add";
 import { ChromePicker } from "react-color";
-import { DEFAULT_ROI_COLOR, MAX_ROI_LABEL, hexToRgb } from "../roiLabelModel";
+import { DEFAULT_ROI_COLORS, MAX_ROI_LABEL, isDefaultRoiLabel } from "../roiLabelModel";
 
-const DEFAULT_PALETTE = [{ label: 1, color: DEFAULT_ROI_COLOR }];
+const DEFAULT_PALETTE = DEFAULT_ROI_COLORS.map((color, index) => ({
+  label: index + 1,
+  color,
+}));
 const INITIAL_CUSTOM_COLOR = "#3366cc";
 
 /**
@@ -37,20 +40,12 @@ function beginPickerInteraction() {
   window.addEventListener("touchend", end);
 }
 
-/** Soft halo that hugs the circular icon shape (drop-shadow, not box-shadow). */
-function swatchGlowFilter(glow, { active = false, hover = false } = {}) {
-  if (active) {
-    return `drop-shadow(0 0 1px ${glow}) drop-shadow(0 0 4px ${glow}) drop-shadow(0 0 8px rgba(255, 255, 255, 0.12))`;
-  }
+/** Soft halo on hover only. The active swatch uses the stroke outline, so a blur would hide it. */
+function swatchGlowFilter({ hover = false } = {}) {
   if (hover) {
     return `drop-shadow(0 0 2px rgba(255, 255, 255, 0.28))`;
   }
   return "none";
-}
-
-function glowFromHex(hex, alpha = 0.55) {
-  const [r, g, b] = hexToRgb(hex);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 export default function RoiColorSwatches({
@@ -69,8 +64,22 @@ export default function RoiColorSwatches({
   /** Swatch the user right-clicked, awaiting "Remove" confirmation. */
   const [removeTarget, setRemoveTarget] = useState(null);
   const [pending, setPending] = useState(INITIAL_CUSTOM_COLOR);
-  const entries = palette && palette.length > 0 ? palette : DEFAULT_PALETTE;
+  const rawEntries = palette && palette.length > 0 ? palette : DEFAULT_PALETTE;
+  // One swatch per colour. A grouped colour keeps its original label; the helper label
+  // that holds the already-grouped voxels is the same hex and must not appear here.
+  const seenColors = new Set();
+  const entries = [];
+  rawEntries.forEach((entry) => {
+    const key = String(entry.color).toLowerCase();
+    if (seenColors.has(key)) {
+      return;
+    }
+    seenColors.add(key);
+    entries.push(entry);
+  });
   const paletteFull = entries.length >= MAX_ROI_LABEL;
+  const defaultEntries = entries.filter((entry) => isDefaultRoiLabel(entry.label));
+  const customEntries = entries.filter((entry) => entry.label > 0 && !isDefaultRoiLabel(entry.label));
 
   // the confirmation only makes sense while that colour still exists
   const pendingRemoval = removeTarget
@@ -93,6 +102,55 @@ export default function RoiColorSwatches({
     }
   };
 
+  const renderSwatch = (entry) => {
+    const isActive = entry.label === currentLabel;
+    const builtIn = isDefaultRoiLabel(entry.label);
+    return (
+      <IconButton
+        key={entry.label}
+        aria-label={`Color ${entry.label}`}
+        aria-pressed={isActive}
+        title={builtIn ? "Default color" : entry.color}
+        onClick={() => onSelect?.(entry.label)}
+        onContextMenu={(event) => {
+          // right-click a custom colour to remove it; the five defaults stay
+          if (!onRemoveColor || builtIn) {
+            return;
+          }
+          event.preventDefault();
+          setRemoveTarget(entry.label);
+        }}
+        sx={{
+          p: "6px",
+          borderRadius: "50%",
+          boxShadow: "none",
+          transition: "background-color 0.15s ease",
+          "&:hover": {
+            backgroundColor: "rgba(255, 255, 255, 0.06)",
+          },
+          "& .color-swatch": {
+            fontSize: "1.2rem",
+            display: "block",
+            transition: "filter 0.18s ease",
+            filter: swatchGlowFilter(),
+          },
+          "&:hover .color-swatch": {
+            filter: swatchGlowFilter({ hover: !isActive }),
+          },
+        }}
+      >
+        <FiberManualRecordIcon
+          className="color-swatch"
+          sx={{
+            color: entry.color,
+            stroke: isActive ? "#c0c0c0" : "transparent",
+            strokeWidth: isActive ? 2 : 0,
+          }}
+        />
+      </IconButton>
+    );
+  };
+
   return (
     <>
       <Stack
@@ -101,55 +159,34 @@ export default function RoiColorSwatches({
         sx={{
           px: 0.25,
           flexWrap: "wrap",
-          maxHeight: 160,
-          overflowY: "auto",
         }}
       >
-        {entries.map((entry) => {
-          const isActive = entry.label === currentLabel;
-          const glow = glowFromHex(entry.color);
-          return (
-            <IconButton
-              key={entry.label}
-              aria-label={`Color ${entry.label}`}
-              aria-pressed={isActive}
-              title={entry.label === 1 ? "Default color" : entry.color}
-              onClick={() => onSelect?.(entry.label)}
-              onContextMenu={(event) => {
-                // right-click (or long-press) a custom colour to remove it; default colour is fixed
-                if (!onRemoveColor || entry.label === 1) {
-                  return;
-                }
-                event.preventDefault();
-                setRemoveTarget(entry.label);
-              }}
-              sx={{
-                p: "6px",
-                borderRadius: "50%",
-                boxShadow: "none",
-                transition: "background-color 0.15s ease",
-                "&:hover": {
-                  backgroundColor: "rgba(255, 255, 255, 0.06)",
-                },
-                "& .color-swatch": {
-                  fontSize: "1.2rem",
-                  display: "block",
-                  transition: "filter 0.18s ease",
-                  filter: swatchGlowFilter(glow, { active: isActive }),
-                },
-                "&:hover .color-swatch": {
-                  filter: swatchGlowFilter(glow, { active: isActive, hover: !isActive }),
-                },
-              }}
-            >
-              <FiberManualRecordIcon className="color-swatch" sx={{ color: entry.color }} />
-            </IconButton>
-          );
-        })}
+        {defaultEntries.map(renderSwatch)}
       </Stack>
 
-      {onAddColor && (
-        <Stack direction="row" alignItems="center" sx={{ px: 0.25 }}>
+      <Box sx={{ mx: 1, mt: 0.25, borderTop: "1px solid #555" }} />
+      <Stack sx={{ mt: 1, mb: 0.5, px: 0.5 }} alignItems="center" width="100%">
+        <Typography
+          color="white"
+          noWrap
+          width="100%"
+          marginLeft="4px"
+          fontSize="12px"
+          fontWeight={400}
+          sx={{ userSelect: "none", lineHeight: 1.5 }}
+        >
+          Custom
+        </Typography>
+      </Stack>
+
+      <Stack
+        direction="row"
+        alignItems="center"
+        data-testid="roi-custom-colors"
+        sx={{ px: 0.25, flexWrap: "wrap", maxHeight: 120, overflowY: "auto" }}
+      >
+        {customEntries.map(renderSwatch)}
+        {onAddColor && (
           <Tooltip title={paletteFull ? `All ${MAX_ROI_LABEL} colors are in use` : "Add custom color"}>
             <span>
               <IconButton
@@ -180,11 +217,8 @@ export default function RoiColorSwatches({
               </IconButton>
             </span>
           </Tooltip>
-          <Typography sx={{ fontSize: "0.75rem", color: "#ccc", userSelect: "none" }}>
-            Custom color
-          </Typography>
-        </Stack>
-      )}
+        )}
+      </Stack>
 
       {onAddColor && pickerOpen && (
         <Box
@@ -223,7 +257,7 @@ export default function RoiColorSwatches({
         </Box>
       )}
 
-      {onRemoveColor && (entries.length > 1 || pendingRemoval) && (
+      {onRemoveColor && (customEntries.length > 0 || pendingRemoval) && (
         <Box
           data-testid={pendingRemoval ? "roi-color-remove-confirm" : "roi-color-remove-hint"}
           sx={{
@@ -259,7 +293,7 @@ export default function RoiColorSwatches({
             </Stack>
           ) : (
             <Typography sx={{ fontSize: "0.68rem", color: "#888", userSelect: "none" }}>
-              Right-click a color to remove
+              Right-click a custom color to remove
             </Typography>
           )}
         </Box>

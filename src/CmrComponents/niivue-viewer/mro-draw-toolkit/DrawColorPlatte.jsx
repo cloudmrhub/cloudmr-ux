@@ -2,10 +2,12 @@
  * Color palette for pen/shape ROI tools. Freehand and polyline each use their own
  * toolbar button and pass `penToolKind` to show the matching options.
  */
+import { useEffect, useState } from "react";
 import { Stack, Tooltip, Typography, Box } from "@mui/material";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import { BrushSizeSlider } from "./BrushSizeSlider";
 import RoiColorSwatches from "./RoiColorSwatches";
+import { DEFAULT_ROI_COLOR } from "../roiLabelModel";
 
 const ACTION_FONT_SIZE = "0.75rem";
 const ACTION_ICON_SIZE = "0.875rem";
@@ -100,6 +102,15 @@ export default function DrawColorPlatte({
 }) {
   const isFreehandTool = penToolKind === "freehand";
   const isPolylineTool = penToolKind === "polyline";
+  const hasThickness = (isFreehandTool || isPolylineTool) && Boolean(updateBrushSize);
+  const [colorsOpen, setColorsOpen] = useState(false);
+  useEffect(() => {
+    if (!expanded) {
+      setColorsOpen(false);
+    }
+  }, [expanded]);
+  const activeEntry = (palette || []).filter((entry) => entry.label === currentPenValue)[0];
+  const activeColor = activeEntry ? activeEntry.color : DEFAULT_ROI_COLOR;
 
   return (
     <Stack
@@ -126,14 +137,18 @@ export default function DrawColorPlatte({
     >
       {!expanded ? null : (
       <>
-      {(isFreehandTool || isPolylineTool) && updateBrushSize && (
+      {hasThickness && (
         <BrushSizeSlider
-          label="Line thickness"
+          label="Line Thickness"
           brushSize={brushSize}
           updateBrushSize={updateBrushSize}
+          thumbColor={activeColor}
+          colorsExpanded={colorsOpen}
+          onThumbClick={() => setColorsOpen((open) => !open)}
         />
       )}
 
+      {(colorsOpen || !hasThickness) && (
       <RoiColorSwatches
         palette={palette}
         currentLabel={currentPenValue}
@@ -144,6 +159,7 @@ export default function DrawColorPlatte({
           setDrawingEnabled(true);
         }}
       />
+      )}
 
       {isPolylineTool && (
         <Typography sx={{ px: 1, pb: 0.5, fontSize: "0.68rem", color: "#aaa", userSelect: "none" }}>

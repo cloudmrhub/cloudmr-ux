@@ -43,12 +43,14 @@ import {
   clearGroups,
   createRoiLabelState,
   expandToLabels,
-  findLabelByColor,
+  findUngroupedLabelByColor,
   getBaseColor,
+  groupOfLabel,
   getColorMap,
   getGroup,
   getPalette,
   groupItems,
+  isDefaultRoiLabel,
   isGroupId,
   isRoiLabel,
   nextFreeLabel,
@@ -78,6 +80,8 @@ export {
  * - Groups are metadata only (`roiState.groups`, ids are negative: -1, -2, ...). Grouping does
  *   NOT touch voxels: member labels are merely drawn with the group colour by rewriting the
  *   Niivue draw LUT. Ungroup removes the remap and the original colours come back instantly.
+ * - Drawing a grouped colour keeps that label (red stays 1) and stays out of the group.
+ *   Voxels already in the group move to a hidden label so the group keeps its colour.
  * - Groups/palette are in-browser state. Palette colours are persisted by the viewer in the
  *   saved ROI zip (info.json `labelColors`); groups are not persisted.
  */
@@ -151,6 +155,106 @@ function registerDrawnLabels(nv) {
     });
     return changed;
 }
+
+/**
+ * Ungrouped label for `hex`, creating one when every existing label of that colour is grouped.
+ * Returns null only when the palette is full.
+ */
+function drawableLabelForColor(nv, hex) {
+    const color = normalizeHex(hex);
+    if (!color) {
+        return null;
+    }
+    registerDrawnLabels(nv);
+    const existing = findUngroupedLabelByColor(roiState, color);
+    if (existing !== null) {
+        return existing;
+    }
+    const label = nextFreeLabel(roiState, collectDrawnLabels(nv));
+    if (label === null) {
+        return null;
+    }
+    registerLabel(roiState, label, color);
+    applyRoiDrawLut(nv);
+    return label;
+}
+
+function replaceLabelValue(arr, from, to) {
+    if (!arr) {
+        return;
+    }
+    for (let i = 0; i < arr.length; i++) {
+        if (arr[i] === from) {
+            arr[i] = to;
+        }
+    }
+}
+
+/**
+ * Move voxels of a grouped label onto a hidden label and point the group at that label.
+ * The original label (red = 1) is then free: the next stroke stays that label and is not
+ * in the group. The palette swatch does not change.
+ */
+function parkGroupedLabel(nv, label) {
+    if (!groupOfLabel(roiState, label) || !nv.drawBitmap) {
+        return;
+    }
+    const hidden = nextFreeLabel(roiState, collectDrawnLabels(nv));
+    if (hidden === null) {
+        return;
+    }
+    const color = getBaseColor(roiState, label, getBaseDrawLut(nv));
+    registerLabel(roiState, hidden, color);
+    replaceLabelValue(nv.drawBitmap, label, hidden);
+    replaceLabelValue(nv.hiddenBitmap, label, hidden);
+    if (Array.isArray(nv.drawUndoBitmaps)) {
+        const len = nv.drawBitmap.length;
+        for (let s = 0; s < nv.drawUndoBitmaps.length; s++) {
+            const slot = nv.drawUndoBitmaps[s];
+            if (!slot) {
+                continue;
+            }
+            const bmp = decodeRLE(slot, len);
+            let changed = false;
+            for (let i = 0; i < bmp.length; i++) {
+                if (bmp[i] === label) {
+                    bmp[i] = hidden;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                nv.drawUndoBitmaps[s] = encodeRLE(bmp);
+            }
+        }
+    }
+    if (labelVisibility[label] !== undefined) {
+        labelVisibility[hidden] = labelVisibility[label];
+    }
+    relabelInGroups(roiState, label, hidden);
+    applyRoiDrawLut(nv);
+    if (typeof nv.refreshDrawing === "function") {
+        nv.refreshDrawing(false);
+    }
+}
+
+/**
+ * Pen to write. A grouped colour stays on its existing label (red stays 1) and the new
+ * stroke is not part of the group. Group ids stay negative.
+ */
+function adoptDrawablePen(nv, pen) {
+    const label = Number(pen);
+    if (!isRoiLabel(label)) {
+        return pen;
+    }
+    if (groupOfLabel(roiState, label)) {
+        parkGroupedLabel(nv, label);
+    }
+    return label;
+}
+
+Niivue.prototype.adoptDrawablePen = function (pen) {
+    return adoptDrawablePen(this, pen);
+};
 
 /** Drop group metadata (e.g. new/cleared drawing) and restore plain label colours. */
 function resetRoiGroups(nv) {
@@ -450,6 +554,7 @@ Niivue.prototype.clearDrawing = function () {
  * @param penValue
  */
 Niivue.prototype.drawPt = function (x, y, z, penValue) {
+    penValue = adoptDrawablePen(this, penValue);
     const penBounds = this.opts.penBounds ? this.opts.penBounds : 0;
     const dx = this.back.dims[1]
     const dy = this.back.dims[2]
@@ -628,7 +733,7 @@ Niivue.prototype.drawPenFilled = function () {
     }
     // all voxels with value of zero have no path to edges
     // insert surviving pixels from 2D bitmap into 3D bitmap
-    pen = this.opts.penValue
+    pen = adoptDrawablePen(this, this.opts.penValue)
     const slice = this.drawPenFillPts[0][3 - (h + v)]
     // if (axCorSag === 0) {
     //     // axial
@@ -759,6 +864,7 @@ Niivue.prototype.fillRange = function (min, max, penValue, inverted = false,
     if (!this.drawBitmap) {
         this.createEmptyDrawing();
     }
+    penValue = adoptDrawablePen(this, penValue);
     // First load underlying imprinting
     if (original == undefined) {
         setOriginal([...this.drawBitmap]);
@@ -1063,39 +1169,29 @@ Niivue.prototype.getRoiLabelColor = function (label) {
 };
 
 /**
- * Add a user colour to the palette and return its new label (1..255).
- * If the colour already exists, the existing label is returned. Returns null when all 255
- * labels are in use.
+ * Add a user colour to the palette and return its label (1..255).
+ * Reuses an existing label of that colour. Returns null when all 255 labels are in use.
  */
 Niivue.prototype.addRoiColor = function (hex) {
     const color = normalizeHex(hex);
     if (!color) {
         return null;
     }
-    registerDrawnLabels(this);
-    const existing = findLabelByColor(roiState, color);
-    if (existing !== null) {
-        applyRoiDrawLut(this);
-        return existing;
-    }
-    const label = nextFreeLabel(roiState, collectDrawnLabels(this));
+    const label = drawableLabelForColor(this, color);
     if (label === null) {
         console.warn(`addRoiColor: all ${MAX_ROI_LABEL} ROI labels are in use`);
-        return null;
     }
-    registerLabel(roiState, label, color);
-    applyRoiDrawLut(this);
     return label;
 };
 
 /**
  * Remove a colour from the palette.
- * Not allowed for the default colour (label 1) or while any voxel (visible or hidden) still uses
+ * Not allowed for a built-in colour or while any voxel (visible or hidden) still uses
  * the label; delete that ROI first.
  * @returns {{ ok: boolean, reason?: "default"|"missing"|"in-use", color?: string }}
  */
 Niivue.prototype.removeRoiColor = function (label) {
-    if (label === 1) {
+    if (isDefaultRoiLabel(label)) {
         return { ok: false, reason: "default" };
     }
     if (!roiState.colors.has(label)) {
@@ -1171,7 +1267,7 @@ Niivue.prototype.ensureRoiLabelsRegistered = function (extraLabels) {
 };
 
 /**
- * Reset the palette to the single default colour (label 1), then re-register labels that are
+ * Reset the palette to the built-in colours, then re-register labels that are
  * already drawn. Used when a different user's saved colours are about to be restored.
  */
 Niivue.prototype.resetRoiPalette = function () {
@@ -1991,6 +2087,9 @@ const _mouseDownListener = Niivue.prototype.mouseDownListener;
 Niivue.prototype.mouseDownListener = function cloudMrMouseDownListener(e) {
   if (e.button === RIGHT_MOUSE_BUTTON && cloudMrTryApplyDraftOnRightClick(this, e)) {
     return;
+  }
+  if (this.opts.drawingEnabled && isRoiLabel(this.opts.penValue)) {
+    adoptDrawablePen(this, this.opts.penValue);
   }
   if (isFreehandPenActive(this) && this.drawBitmap) {
     this._cloudMrFreehandSessionStartBitmap = this.drawBitmap.slice();
