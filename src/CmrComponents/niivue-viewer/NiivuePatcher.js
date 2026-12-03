@@ -1231,6 +1231,7 @@ Niivue.prototype.ungroup = function (groupIds) {
     carrierPublic.forEach((pub, carrier) => {
         carrierPairs.push([carrier, pub]);
     });
+    let restoredCarriers = false;
     carrierPairs.forEach(([carrier, pub]) => {
         const group = groupOfLabel(roiState, carrier);
         const dissolving = !ids || (group && ids.indexOf(group.id) >= 0);
@@ -1243,13 +1244,19 @@ Niivue.prototype.ungroup = function (groupIds) {
         if (!collectDrawnLabels(this).has(carrier)) {
             removeLabelColor(roiState, carrier);
         }
+        restoredCarriers = true;
     });
     const removed = ungroupItems(roiState, ids);
-    if (removed.length === 0) {
+    if (removed.length === 0 && !restoredCarriers) {
         return [];
     }
     for (const g of removed) {
         delete labelVisibility[g.id];
+    }
+    // Moving grouped voxels back onto red/green changes the bitmap. The table reads that
+    // bitmap immediately; the image keeps the grey group colour until the drawing texture is rebuilt.
+    if (restoredCarriers && typeof this.refreshDrawing === "function") {
+        this.refreshDrawing(false);
     }
     applyRoiDrawLut(this);
     return removed.map((g) => g.id);
